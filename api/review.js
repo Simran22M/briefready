@@ -1,36 +1,137 @@
 
-const { z } = require("zod");
+import { verifyItems } from "../lib/verify.js";
 
-const categories = [
-  "pages",
-  "functionality",
-  "information",
-  "timeScale",
-  "roles",
-  "definitionOfDone",
+const ALLOWED_TYPES = [
+  "deliverable",
+  "feature",
+  "constraint",
+  "date",
+  "responsibility",
+  "vague",
 ];
 
-const ItemSchema = z.object({
-  category: z.enum(categories),
-  value: z.string(),
-  status: z.enum(["Confirmed", "Unclear", "Missing"]),
-  quote: z.string(),
-  question: z.string(),
-  risk: z.string(),
-});
+const ALLOWED_STATUSES = [
+  "Confirmed",
+  "Unclear",
+  "Missing",
+];
 
-const ResponseSchema = z.object({
-  items: z.array(ItemSchema),
-});
+function normalizeType(value) {
+  const type = String(value || "").toLowerCase().trim();
 
+  const aliases = {
+    functionality: "feature",
+    function: "feature",
+    requirement: "feature",
+    deadline: "date",
+    timeline: "date",
+    role: "responsibility",
+    person: "responsibility",
+    output: "deliverable",
+    ambiguous: "vague",
+  };
+
+  const normalized = aliases[type] || type;
+
+  return ALLOWED_TYPES.includes(normalized)
+    ? normalized
+    : "vague";
+}
+
+function normalizeStatus(value) {
+  const status = String(value || "").toLowerCase().trim();
+
+  if (status === "confirmed") return "Confirmed";
+  if (status === "missing") return "Missing";
+
+  return "Unclear";
+}
+
+function extractJSON(output) {
+  const cleaned = output
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "")
+    .trim();
+
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+
+    if (start === -1 || end <= start) {
+      throw new Error("No JSON object found.");
+    }
+
+    return JSON.parse(cleaned.slice(start, end + 1));
+  }
+}
+
+function normalizeResponse(data) {
+  if (!data || typeof data !== "object") {
+    throw new Error("Gemini did not return an object.");
+  }
+
+  const rawItems = Array.isArray(data.items)
+    ? data.items
+    : [];
+
+  const rawQuestions = Array.isArray(data.questions)
+    ? data.questions
+    : [];
+
+  const items = rawItems
+    .filter((item) => item && typeof item === "object")
+    .map((item, index) => {
+      const text = String(
+        item.text ?? item.value ?? item.description ?? ""
+      ).trim();
+
+      return {
+        id: String(item.id || `i${index + 1}`),
+        type: normalizeType(item.type ?? item.category),
+        text,
+        status: normalizeStatus(item.status),
+        quote:
+          typeof item.quote === "string"
+            ? item.quote.trim()
+            : "",
+      };
+    })
+    .filter((item) => item.text.length > 0);
+
+  const questions = rawQuestions
+    .filter((question) => question && typeof question === "object")
+    .map((question) => ({
+      question: String(question.question || "").trim(),
+      risk: String(question.risk || "Unspecified risk.").trim(),
+      priority: Math.max(
+        1,
+        Math.min(
+          5,
+          Math.floor(Number(question.priority) || 3)
+        )
+      ),
+    }))
+    .filter((question) => question.question.length > 0);
+
+  if (items.length === 0) {
+    throw new Error("Gemini returned no usable requirements.");
+  }
+
+  return { items, questions };
+}
+
+// Local/demo rate limiter.
+// Production serverless deployments need shared storage.
 const requests = new Map();
 
 function rateLimit(ip) {
   const now = Date.now();
   const entry = requests.get(ip);
-  console.log("RATE LIMIT DEBUG:", { ip, count: entry?.count ?? 0 });
 
-  if (!entry || now - entry.start > 60000) {
+  if (!entry || now - entry.start >= 60000) {
     requests.set(ip, { start: now, count: 1 });
     return true;
   }
@@ -41,28 +142,29 @@ function rateLimit(ip) {
   return true;
 }
 
-function normalize(text) {
-  return text.toLowerCase().replace(/\s+/g, " ").trim();
+function getClientIp(req) {
+  const forwardedFor = req.headers["x-forwarded-for"];
+
+  if (Array.isArray(forwardedFor)) {
+    return forwardedFor[0];
+  }
+
+  return (forwardedFor || "unknown")
+    .split(",")[0]
+    .trim();
 }
 
-function verifyQuote(quote, original) {
-  if (!quote || !quote.trim()) return false;
-  return normalize(original).includes(normalize(quote));
-}
-
-module.exports = async (req, res) => {
+export default async function handler(req, res) {
   if (req.method !== "POST") {
+    res.setHeader("Allow", "POST");
+
     return res.status(405).json({
-      error: "Method not allowed",
+      error: "Method not allowed.",
     });
   }
 
   try {
-    // Rate limiting
-    const forwardedFor = req.headers["x-forwarded-for"];
-    const ip = Array.isArray(forwardedFor)
-      ? forwardedFor[0]
-      : (forwardedFor || "unknown").split(",")[0].trim();
+    const ip = getClientIp(req);
 
     if (!rateLimit(ip)) {
       return res.status(429).json({
@@ -70,8 +172,7 @@ module.exports = async (req, res) => {
       });
     }
 
-    // Validate input
-    const requestText = req.body?.requestText;
+    const requestText = req.body?.request;
 
     if (
       typeof requestText !== "string" ||
@@ -82,19 +183,17 @@ module.exports = async (req, res) => {
       });
     }
 
-    if (requestText.length > 12000) {
+    if (requestText.length > 5000) {
       return res.status(413).json({
-        error: "Request exceeds the 12000 character limit.",
+        error: "Request must not exceed 5000 characters.",
       });
     }
 
-    // Check API configuration
     const apiKey = process.env.GEMINI_API_KEY;
-    const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+    const model =
+      process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 
     if (!apiKey) {
-      console.error("GEMINI_API_KEY is missing.");
-
       return res.status(500).json({
         error: "Gemini API key is not configured.",
       });
@@ -103,40 +202,56 @@ module.exports = async (req, res) => {
     const prompt = `
 You are BriefReady, a professional requirements analysis assistant.
 
-Analyse the client's original request.
-
-ORIGINAL REQUEST:
+Analyse this client request:
 ${JSON.stringify(requestText)}
 
-Identify information for these six categories:
-${categories.join(", ")}
+Return one JSON object with exactly two top-level properties:
+"items" and "questions".
 
-Return JSON only, using this exact structure:
-{
-  "items": [
-    {
-      "category": "pages",
-      "value": "Information extracted",
-      "status": "Confirmed",
-      "quote": "Exact supporting text from original request",
-      "question": "Question to clarify",
-      "risk": "Risk of leaving this unanswered"
-    }
-  ]
-}
+Each item MUST contain:
+- id: unique string, e.g. "i1"
+- type: one of "deliverable", "feature", "constraint",
+  "date", "responsibility", "vague"
+- text: non-empty string describing the requirement
+- status: exactly "Confirmed", "Unclear", or "Missing"
+- quote: string
+
+Each question MUST contain:
+- question: non-empty string
+- risk: non-empty string
+- priority: integer from 1 to 5 (1 is highest impact)
 
 Rules:
 1. Never invent client requirements.
-2. Every Confirmed item must have an exact supporting quote.
-3. Mark ambiguous information Unclear.
-4. Mark absent information Missing.
-5. Missing items must have empty quote and empty value.
-6. Include all six categories.
-7. Questions should clarify uncertain or missing information.
+2. Confirmed items require exact supporting text from the request.
+3. Ambiguous details must be Unclear.
+4. Missing information may be represented as Missing.
+5. Missing items must have an empty quote.
+6. Questions should address important unclear or missing information.
+7. Do not include Markdown fences or explanations.
 8. Return valid JSON only.
+
+Example structure:
+{
+  "items": [
+    {
+      "id": "i1",
+      "type": "deliverable",
+      "text": "Home page",
+      "status": "Confirmed",
+      "quote": "Create a home page."
+    }
+  ],
+  "questions": [
+    {
+      "question": "What content should the home page include?",
+      "risk": "Missing content may delay development.",
+      "priority": 1
+    }
+  ]
+}
 `;
 
-    // Call Gemini
     const endpoint =
       `https://generativelanguage.googleapis.com/v1beta/models/` +
       `${encodeURIComponent(model)}:generateContent`;
@@ -155,32 +270,41 @@ Rules:
         ],
         generationConfig: {
           responseMimeType: "application/json",
+          temperature: 0.2,
         },
       }),
+      signal: AbortSignal.timeout(30000),
     });
 
-    // Capture Google's actual error response for debugging.
     if (!geminiResponse.ok) {
-      const errorDetails = await geminiResponse.text();
+      console.error(
+        "Gemini API returned HTTP",
+        geminiResponse.status
+      );
 
-      console.error("Gemini API status:", geminiResponse.status);
-      console.error("Gemini API response:", errorDetails);
+      if (geminiResponse.status === 429) {
+        return res.status(429).json({
+          error: "AI service is busy. Please try again later.",
+        });
+      }
 
       return res.status(502).json({
         error: "Gemini service request failed.",
-        details: `Gemini returned HTTP ${geminiResponse.status}. Check server logs.`,
       });
     }
 
     const data = await geminiResponse.json();
 
-    const output =
-      data.candidates?.[0]?.content?.parts?.[0]?.text;
+    const parts = data.candidates?.[0]?.content?.parts || [];
+    const output = parts
+      .map((part) => part.text || "")
+      .join("")
+      .trim();
 
     if (!output) {
       console.error(
-        "Gemini returned no text:",
-        JSON.stringify(data)
+        "Gemini returned no text. Finish reason:",
+        data.candidates?.[0]?.finishReason
       );
 
       return res.status(502).json({
@@ -188,91 +312,54 @@ Rules:
       });
     }
 
-    // Parse and validate Gemini output.
     let parsed;
 
     try {
-      parsed = JSON.parse(output);
-    } catch (parseError) {
-      console.error("Gemini JSON parsing failed:", output);
+      parsed = extractJSON(output);
+    } catch (error) {
+      console.error("Gemini JSON parsing failed:", error.message);
 
       return res.status(502).json({
         error: "Gemini returned invalid JSON.",
       });
     }
 
-    const validation = ResponseSchema.safeParse(parsed);
+    let normalized;
 
-    if (!validation.success) {
+    try {
+      normalized = normalizeResponse(parsed);
+    } catch (error) {
       console.error(
-        "Gemini output validation failed:",
-        validation.error.issues
+        "Gemini response normalization failed:",
+        error.message
       );
 
       return res.status(502).json({
-        error: "Gemini returned an invalid response structure.",
+        error: "Gemini did not return usable requirements.",
       });
     }
 
-    const validated = validation.data;
+    const verifiedItems = verifyItems(
+      normalized.items,
+      requestText
+    );
 
-    // Verify supporting quotes.
-    const verifiedItems = validated.items.map((item) => {
-      if (
-        item.status === "Confirmed" &&
-        !verifyQuote(item.quote, requestText)
-      ) {
-        return {
-          ...item,
-          status: "Unclear",
-          risk: "Supporting quote could not be verified against the original request.",
-        };
-      }
-
-      return item;
-    });
-
-    // Ensure all six categories are represented.
-    for (const category of categories) {
-      if (
-        !verifiedItems.some(
-          (item) => item.category === category
-        )
-      ) {
-        verifiedItems.push({
-          category,
-          value: "",
-          status: "Missing",
-          quote: "",
-          question: `What are the requirements for ${category}?`,
-          risk: "This information has not been provided.",
-        });
-      }
-    }
-
-    // Successful response.
     return res.status(200).json({
-      success: true,
-      originalRequest: requestText,
       items: verifiedItems,
-      summary: {
-        confirmed: verifiedItems.filter(
-          (item) => item.status === "Confirmed"
-        ).length,
-        unclear: verifiedItems.filter(
-          (item) => item.status === "Unclear"
-        ).length,
-        missing: verifiedItems.filter(
-          (item) => item.status === "Missing"
-        ).length,
-      },
+      questions: normalized.questions,
     });
 
   } catch (error) {
-    console.error("BriefReady review error:", error);
+    if (error.name === "TimeoutError") {
+      return res.status(504).json({
+        error: "The AI service took too long to respond.",
+      });
+    }
+
+    console.error("BriefReady API error:", error.message);
 
     return res.status(500).json({
       error: "Unable to review request. Please try again.",
     });
   }
-};
+}
