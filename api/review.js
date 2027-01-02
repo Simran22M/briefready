@@ -1,4 +1,5 @@
 
+import { buildPrompt } from "../lib/prompt.js";
 import { verifyItems } from "../lib/verify.js";
 
 const ALLOWED_TYPES = [
@@ -8,12 +9,6 @@ const ALLOWED_TYPES = [
   "date",
   "responsibility",
   "vague",
-];
-
-const ALLOWED_STATUSES = [
-  "Confirmed",
-  "Unclear",
-  "Missing",
 ];
 
 function normalizeType(value) {
@@ -69,52 +64,40 @@ function extractJSON(output) {
 }
 
 function normalizeResponse(data) {
-  if (!data || typeof data !== "object") {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
     throw new Error("Gemini did not return an object.");
   }
 
-  const rawItems = Array.isArray(data.items)
-    ? data.items
-    : [];
+  if (!Array.isArray(data.items) || !Array.isArray(data.questions)) {
+    throw new Error("Gemini response is missing required arrays.");
+  }
 
-  const rawQuestions = Array.isArray(data.questions)
-    ? data.questions
-    : [];
-
-  const items = rawItems
+  const items = data.items
     .filter((item) => item && typeof item === "object")
-    .map((item, index) => {
-      const text = String(
-        item.text ?? item.value ?? item.description ?? ""
-      ).trim();
-
-      return {
-        id: String(item.id || `i${index + 1}`),
-        type: normalizeType(item.type ?? item.category),
-        text,
-        status: normalizeStatus(item.status),
-        quote:
-          typeof item.quote === "string"
-            ? item.quote.trim()
-            : "",
-      };
-    })
+    .map((item, index) => ({
+      id: String(item.id || `i${index + 1}`),
+      type: normalizeType(item.type),
+      text: String(item.text ?? "").trim(),
+      status: normalizeStatus(item.status),
+      quote:
+        typeof item.quote === "string"
+          ? item.quote.trim()
+          : "",
+    }))
     .filter((item) => item.text.length > 0);
 
-  const questions = rawQuestions
+  const questions = data.questions
     .filter((question) => question && typeof question === "object")
-    .map((question) => ({
+    .map((question, index) => ({
       question: String(question.question || "").trim(),
-      risk: String(question.risk || "Unspecified risk.").trim(),
-      priority: Math.max(
-        1,
-        Math.min(
-          5,
-          Math.floor(Number(question.priority) || 3)
-        )
-      ),
+      risk: String(question.risk || "").trim(),
+      priority: index + 1,
     }))
-    .filter((question) => question.question.length > 0);
+    .filter(
+      (question) =>
+        question.question.length > 0 && question.risk.length > 0
+    )
+    .slice(0, 6);
 
   if (items.length === 0) {
     throw new Error("Gemini returned no usable requirements.");
@@ -164,16 +147,9 @@ export default async function handler(req, res) {
   }
 
   try {
-    const ip = getClientIp(req);
-
-    if (!rateLimit(ip)) {
-      return res.status(429).json({
-        error: "Too many requests. Please try again later.",
-      });
-    }
-
     const requestText = req.body?.request;
 
+    // Validate before rate limiting or contacting Gemini.
     if (
       typeof requestText !== "string" ||
       !requestText.trim()
@@ -189,6 +165,14 @@ export default async function handler(req, res) {
       });
     }
 
+    const ip = getClientIp(req);
+
+    if (!rateLimit(ip)) {
+      return res.status(429).json({
+        error: "Too many requests. Please try again later.",
+      });
+    }
+
     const apiKey = process.env.GEMINI_API_KEY;
     const model =
       process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
@@ -199,58 +183,8 @@ export default async function handler(req, res) {
       });
     }
 
-    const prompt = `
-You are BriefReady, a professional requirements analysis assistant.
-
-Analyse this client request:
-${JSON.stringify(requestText)}
-
-Return one JSON object with exactly two top-level properties:
-"items" and "questions".
-
-Each item MUST contain:
-- id: unique string, e.g. "i1"
-- type: one of "deliverable", "feature", "constraint",
-  "date", "responsibility", "vague"
-- text: non-empty string describing the requirement
-- status: exactly "Confirmed", "Unclear", or "Missing"
-- quote: string
-
-Each question MUST contain:
-- question: non-empty string
-- risk: non-empty string
-- priority: integer from 1 to 5 (1 is highest impact)
-
-Rules:
-1. Never invent client requirements.
-2. Confirmed items require exact supporting text from the request.
-3. Ambiguous details must be Unclear.
-4. Missing information may be represented as Missing.
-5. Missing items must have an empty quote.
-6. Questions should address important unclear or missing information.
-7. Do not include Markdown fences or explanations.
-8. Return valid JSON only.
-
-Example structure:
-{
-  "items": [
-    {
-      "id": "i1",
-      "type": "deliverable",
-      "text": "Home page",
-      "status": "Confirmed",
-      "quote": "Create a home page."
-    }
-  ],
-  "questions": [
-    {
-      "question": "What content should the home page include?",
-      "risk": "Missing content may delay development.",
-      "priority": 1
-    }
-  ]
-}
-`;
+    // Use Trisha's shared prompt implementation.
+    const prompt = buildPrompt(requestText);
 
     const endpoint =
       `https://generativelanguage.googleapis.com/v1beta/models/` +
@@ -285,6 +219,12 @@ Example structure:
       if (geminiResponse.status === 429) {
         return res.status(429).json({
           error: "AI service is busy. Please try again later.",
+        });
+      }
+
+      if (geminiResponse.status === 503) {
+        return res.status(503).json({
+          error: "AI service is temporarily unavailable. Please try again.",
         });
       }
 
@@ -339,6 +279,7 @@ Example structure:
       });
     }
 
+    // Verify supporting quotes against the original client request.
     const verifiedItems = verifyItems(
       normalized.items,
       requestText
@@ -350,7 +291,10 @@ Example structure:
     });
 
   } catch (error) {
-    if (error.name === "TimeoutError") {
+    if (
+      error.name === "TimeoutError" ||
+      error.name === "AbortError"
+    ) {
       return res.status(504).json({
         error: "The AI service took too long to respond.",
       });
