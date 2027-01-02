@@ -8,6 +8,156 @@
     brand: 'We want a fresh brand look across our homepage and social banners. We need it ready before our trade show, with a clean layout.'
   };
 
+  const FAKE_RESPONSES = {
+    redesign: {
+      items: [
+        {
+          id: 'i1',
+          type: 'deliverable',
+          text: 'Website for accounting firm',
+          status: 'Confirmed',
+          quote: 'website for our accounting firm'
+        },
+        {
+          id: 'i2',
+          type: 'feature',
+          text: 'Mobile-friendly experience',
+          status: 'Confirmed',
+          quote: 'hard to use on phones'
+        },
+        {
+          id: 'i3',
+          type: 'vague',
+          text: 'What "more modern" means visually',
+          status: 'Unclear',
+          quote: 'more modern'
+        },
+        {
+          id: 'i4',
+          type: 'constraint',
+          text: 'Budget and target launch date',
+          status: 'Missing',
+          quote: ''
+        }
+      ],
+      questions: [
+        {
+          question: 'Can you share examples of modern accounting or B2B websites you like?',
+          risk: 'Design direction may miss expectations and require rework.',
+          priority: 1
+        },
+        {
+          question: 'Which pages and client tools (e.g., portal login, booking) need to be included?',
+          risk: 'Unplanned pages or integrations can expand scope and cost.',
+          priority: 2
+        },
+        {
+          question: 'What is your target launch date and budget range?',
+          risk: 'Timeline and scope may not align with available resources.',
+          priority: 3
+        }
+      ]
+    },
+    launch: {
+      items: [
+        {
+          id: 'i1',
+          type: 'deliverable',
+          text: 'Product launch landing page',
+          status: 'Confirmed',
+          quote: 'landing page'
+        },
+        {
+          id: 'i2',
+          type: 'feature',
+          text: 'Pre-orders, product photos, and FAQ',
+          status: 'Confirmed',
+          quote: 'pre-orders, product photos, and an FAQ'
+        },
+        {
+          id: 'i3',
+          type: 'date',
+          text: 'Exact launch date ("next month")',
+          status: 'Unclear',
+          quote: 'next month'
+        },
+        {
+          id: 'i4',
+          type: 'responsibility',
+          text: 'Who provides product photography and FAQ copy',
+          status: 'Missing',
+          quote: ''
+        }
+      ],
+      questions: [
+        {
+          question: 'What is the exact launch date next month?',
+          risk: 'The team may miss the product launch window.',
+          priority: 1
+        },
+        {
+          question: 'Which payment or e-commerce platform will handle pre-orders?',
+          risk: 'Checkout integration cannot be scoped without a platform.',
+          priority: 2
+        },
+        {
+          question: 'Will you provide the product photos and FAQ answers?',
+          risk: 'Missing assets can delay page build and QA.',
+          priority: 3
+        }
+      ]
+    },
+    brand: {
+      items: [
+        {
+          id: 'i1',
+          type: 'deliverable',
+          text: 'Homepage and social banners',
+          status: 'Confirmed',
+          quote: 'homepage and social banners'
+        },
+        {
+          id: 'i2',
+          type: 'vague',
+          text: 'Definition of "fresh brand look" and "clean layout"',
+          status: 'Unclear',
+          quote: 'fresh brand look'
+        },
+        {
+          id: 'i3',
+          type: 'date',
+          text: 'Trade show deadline',
+          status: 'Unclear',
+          quote: 'before our trade show'
+        },
+        {
+          id: 'i4',
+          type: 'constraint',
+          text: 'Brand guidelines and banner dimensions',
+          status: 'Missing',
+          quote: ''
+        }
+      ],
+      questions: [
+        {
+          question: 'When is the trade show, and when do assets need to be finalized?',
+          risk: 'Hard event deadlines require clear buffer time.',
+          priority: 1
+        },
+        {
+          question: 'Which social platforms and banner sizes are needed?',
+          risk: 'Deliverables may need resizing or re-layout later.',
+          priority: 2
+        },
+        {
+          question: 'Do you have existing brand colors, fonts, or logos to keep?',
+          risk: 'Visual updates may conflict with existing brand assets.',
+          priority: 3
+        }
+      ]
+    }
+  };
+
   const htmlEl = document.documentElement;
   const themeToggle = document.getElementById('themeToggle');
   const moonIcon = document.getElementById('themeIconMoon');
@@ -22,8 +172,6 @@
   const charCount = document.getElementById('charCount');
   const intakeError = document.getElementById('intakeError');
   const reviewBtn = document.getElementById('reviewBtn');
-  const reviewBtnText = document.getElementById('reviewBtnText');
-  const reviewSpinner = document.getElementById('reviewSpinner');
 
   const originalRequestText = document.getElementById('originalRequestText');
   const itemsContainer = document.getElementById('itemsContainer');
@@ -69,15 +217,6 @@
   });
 
   // --- Helpers ---
-  function escapeHtml(str) {
-    return str
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
-
   function showError(msg) {
     intakeError.textContent = msg;
     intakeError.classList.remove('d-none');
@@ -88,31 +227,48 @@
     intakeError.classList.add('d-none');
   }
 
-  function setLoading(isLoading) {
-    reviewBtn.disabled = isLoading;
-    requestInput.disabled = isLoading;
-    reviewBtnText.textContent = isLoading ? 'Reviewing...' : 'Review';
-    reviewSpinner.classList.toggle('d-none', !isLoading);
-  }
-
   function updateCharCount() {
-    const len = requestInput.value.length;
-    charCount.textContent = `${len} / ${MAX_LENGTH}`;
+    charCount.textContent = `${requestInput.value.length} / ${MAX_LENGTH}`;
   }
 
-  function highlightQuotes(text, items) {
-    const unclearQuotes = items
-      .filter((item) => item.status === 'Unclear' && item.quote && item.quote.trim())
-      .map((item) => item.quote.trim());
+  function getFakeResponseForText(text) {
+    const normalized = text.trim().toLowerCase();
+    for (const [key, sampleText] of Object.entries(SAMPLES)) {
+      if (sampleText.trim().toLowerCase() === normalized) {
+        return FAKE_RESPONSES[key];
+      }
+    }
+    return FAKE_RESPONSES.redesign;
+  }
 
-    let html = escapeHtml(text);
-    unclearQuotes.forEach((quote) => {
-      const escapedQuote = escapeHtml(quote);
-      const pattern = escapedQuote.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const regex = new RegExp(`(${pattern})`, 'gi');
-      html = html.replace(regex, '<mark class="br-highlight">$1</mark>');
-    });
-    return html;
+  function renderOriginalRequest(text, activeQuote) {
+    originalRequestText.replaceChildren();
+    const quote = activeQuote ? activeQuote.trim() : '';
+
+    if (!quote) {
+      originalRequestText.appendChild(document.createTextNode(text));
+      return;
+    }
+
+    const lowerText = text.toLowerCase();
+    const lowerQuote = quote.toLowerCase();
+    const matchIndex = lowerText.indexOf(lowerQuote);
+
+    if (matchIndex === -1) {
+      originalRequestText.appendChild(document.createTextNode(text));
+      return;
+    }
+
+    const before = text.slice(0, matchIndex);
+    const matched = text.slice(matchIndex, matchIndex + quote.length);
+    const after = text.slice(matchIndex + quote.length);
+
+    if (before) originalRequestText.appendChild(document.createTextNode(before));
+    const mark = document.createElement('mark');
+    mark.className = 'br-highlight';
+    mark.textContent = matched;
+    originalRequestText.appendChild(mark);
+    if (after) originalRequestText.appendChild(document.createTextNode(after));
   }
 
   function renderReview(requestText, data) {
@@ -123,52 +279,106 @@
 
     currentReviewData = { requestText, items, questions };
 
-    originalRequestText.innerHTML = highlightQuotes(requestText, items);
+    const firstUnclear = items.find((item) => item.status === 'Unclear' && item.quote && item.quote.trim());
+    renderOriginalRequest(requestText, firstUnclear ? firstUnclear.quote : '');
 
-    itemsContainer.innerHTML = '';
+    itemsContainer.replaceChildren();
     if (items.length === 0) {
-      itemsContainer.innerHTML = '<div class="br-card p-3 br-muted">No items returned.</div>';
+      const emptyCard = document.createElement('div');
+      emptyCard.className = 'br-card p-3 br-muted';
+      emptyCard.textContent = 'No items returned.';
+      itemsContainer.appendChild(emptyCard);
     } else {
       items.forEach((item) => {
         const status = ['Confirmed', 'Unclear', 'Missing'].includes(item.status)
           ? item.status
           : 'Unclear';
         const statusKey = status.toLowerCase();
-        const typeLabel = item.type ? escapeHtml(item.type) : 'item';
-        const quoteHtml = item.quote && item.quote.trim()
-          ? `<span class="fw-semibold ms-2">“${escapeHtml(item.quote.trim())}”</span>`
-          : '';
 
         const card = document.createElement('div');
-        card.className = 'br-card p-3';
-        card.innerHTML = `
-          <div class="d-flex justify-content-between align-items-center gap-2 mb-2">
-            <div class="fw-semibold">${escapeHtml(item.text || '')}</div>
-            <span class="br-badge br-badge-${statusKey}">${status}</span>
-          </div>
-          <div class="br-item-box br-item-box-${statusKey} d-flex flex-wrap justify-content-between align-items-center gap-2">
-            <span class="text-capitalize">${typeLabel}</span>
-            ${quoteHtml}
-          </div>
-        `;
+        card.className = 'br-card br-item-card p-3';
+        card.tabIndex = 0;
+        card.setAttribute('role', 'button');
+
+        const header = document.createElement('div');
+        header.className = 'd-flex justify-content-between align-items-center gap-2 mb-2';
+
+        const title = document.createElement('div');
+        title.className = 'fw-semibold';
+        title.textContent = item.text || '';
+
+        const badge = document.createElement('span');
+        badge.className = `br-badge br-badge-${statusKey}`;
+        badge.textContent = status;
+
+        header.append(title, badge);
+
+        const box = document.createElement('div');
+        box.className = `br-item-box br-item-box-${statusKey} d-flex flex-wrap justify-content-between align-items-center gap-2`;
+
+        const typeEl = document.createElement('span');
+        typeEl.className = 'text-capitalize';
+        typeEl.textContent = item.type || 'item';
+        box.appendChild(typeEl);
+
+        if (item.quote && item.quote.trim()) {
+          const quoteEl = document.createElement('span');
+          quoteEl.className = 'fw-semibold ms-2';
+          quoteEl.textContent = `“${item.quote.trim()}”`;
+          box.appendChild(quoteEl);
+        }
+
+        card.append(header, box);
+
+        const selectItem = () => {
+          itemsContainer.querySelectorAll('.br-item-card').forEach((el) => {
+            el.classList.remove('is-selected');
+          });
+          card.classList.add('is-selected');
+          renderOriginalRequest(requestText, item.quote || '');
+        };
+
+        card.addEventListener('click', selectItem);
+        card.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            selectItem();
+          }
+        });
+
         itemsContainer.appendChild(card);
       });
     }
 
-    questionsContainer.innerHTML = '';
+    questionsContainer.replaceChildren();
     if (questions.length === 0) {
-      questionsContainer.innerHTML = '<div class="br-card p-3 br-muted">No follow-up questions needed.</div>';
+      const emptyQ = document.createElement('div');
+      emptyQ.className = 'br-card p-3 br-muted';
+      emptyQ.textContent = 'No follow-up questions needed.';
+      questionsContainer.appendChild(emptyQ);
     } else {
       questions.forEach((q, idx) => {
         const card = document.createElement('div');
         card.className = 'br-card p-3 d-flex align-items-start gap-3';
-        card.innerHTML = `
-          <span class="br-question-num">${idx + 1}</span>
-          <div>
-            <div class="fw-semibold mb-1">${escapeHtml(q.question || '')}</div>
-            ${q.risk ? `<div class="small br-muted">Risk if unanswered: ${escapeHtml(q.risk)}</div>` : ''}
-          </div>
-        `;
+
+        const num = document.createElement('span');
+        num.className = 'br-question-num';
+        num.textContent = String(idx + 1);
+
+        const body = document.createElement('div');
+        const qText = document.createElement('div');
+        qText.className = 'fw-semibold mb-1';
+        qText.textContent = q.question || '';
+        body.appendChild(qText);
+
+        if (q.risk) {
+          const riskEl = document.createElement('div');
+          riskEl.className = 'small br-muted';
+          riskEl.textContent = `Risk if unanswered: ${q.risk}`;
+          body.appendChild(riskEl);
+        }
+
+        card.append(num, body);
         questionsContainer.appendChild(card);
       });
     }
@@ -218,7 +428,7 @@
     });
   });
 
-  intakeForm.addEventListener('submit', async (e) => {
+  intakeForm.addEventListener('submit', (e) => {
     e.preventDefault();
     clearError();
 
@@ -233,26 +443,8 @@
       return;
     }
 
-    setLoading(true);
-    try {
-      const response = await fetch('/api/review', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ request: text })
-      });
-
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        showError(payload.error || `Request failed (${response.status}).`);
-        return;
-      }
-
-      renderReview(text, payload);
-    } catch {
-      showError('Unable to reach the review service. Please try again.');
-    } finally {
-      setLoading(false);
-    }
+    const fakeData = getFakeResponseForText(text);
+    renderReview(text, fakeData);
   });
 
   copyBriefBtn.addEventListener('click', () => {

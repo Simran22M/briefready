@@ -219,6 +219,20 @@ body {
   border-radius: 10px;
 }
 
+.br-item-card {
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.br-item-card:hover {
+  border-color: var(--br-primary-bg);
+}
+
+.br-item-card.is-selected {
+  border-color: var(--br-primary-bg);
+  box-shadow: 0 0 0 2px rgba(18, 72, 78, 0.22);
+}
+
 .br-original-quote {
   font-size: 1.05rem;
   line-height: 1.6;
